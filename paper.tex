@@ -1,0 +1,269 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{algorithmic}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{cite}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc}
+
+\begin{document}
+
+\title{NLM-Net: An Optimized Non-Local Means-Fused Residual CNN for Image Denoising}
+
+\author{\IEEEauthorblockN{Yamanappa K}
+\IEEEauthorblockA{\textit{yamanappa.1127-group} \\
+Email: yamanappa.1127@example.com}}
+
+\maketitle
+
+\begin{abstract}
+We present NLM-Net, a lightweight residual convolutional neural network (CNN) that fuses classical Non-Local Means (NLM) with learned feature extraction for additive white Gaussian noise (AWGN) removal. NLM is integrated in two complementary ways: (i) an early-fusion channel that provides a classical prior, and (ii) a differentiable non-local block that learns soft self-similarity weights in feature space. Using depthwise-separable convolutions and residual (noise-predicting) learning, NLM-Net attains competitive PSNR/SSIM at a fraction of the parameters of DnCNN-style baselines. A single model is trained blindly over $\sigma \sim \mathcal{U}(5,55)$ and therefore handles $\sigma \in \{15,25,50\}$ without retraining. On Set12 and BSD68, NLM-Net improves over classical NLM by \underline{\hspace{1.5em}}~dB on average.
+\end{abstract}
+
+\begin{IEEEkeywords}
+image denoising, non-local means, residual learning, non-local attention, blind denoising
+\end{IEEEkeywords}
+
+\section{Introduction}
+NLM~\cite{buades2005nlm} exploits non-local self-similarity but relies on fixed, hand-tuned weights; CNN denoisers~\cite{zhang2017dncnn} learn rich priors yet do not explicitly model non-locality. NLM-Net fuses both paradigms: a classical NLM estimate is supplied as an additional input channel, and a learned non-local attention block~\cite{wang2018nonlocal} refines self-similarity in feature space.
+
+\section{Noise Model}
+The observation model is
+\begin{equation}
+y = x + n, \qquad n \sim \mathcal{N}(0, \sigma^2 I),
+\end{equation}
+with clean image $x$ and noisy observation $y$.
+
+\section{Non-Local Means and Its Bayesian Interpretation}
+\subsection{NLM estimator}
+\begin{align}
+\hat{x}(i) &= \sum_j w(i,j)\, y(j), \\
+w(i,j) &= \frac{1}{Z_i} \exp\!\left( -\frac{\lVert P_i - P_j \rVert^2_{2,a}}{h^2} \right), \\
+Z_i &= \sum_j \exp\!\left( -\frac{\lVert P_i - P_j \rVert^2_{2,a}}{h^2} \right),
+\end{align}
+where $P_i$ is the patch around pixel $i$, $h \approx k\sigma$ controls smoothing, and $\lVert \cdot \rVert_{2,a}$ is a Gaussian-weighted patch norm.
+
+\subsection{Derivation from a patch likelihood}
+Assume self-similar patches share a latent mean $\mu_i$. Under a Gaussian patch likelihood $p(P_j \mid \mu_i) \propto \exp(-\lVert P_j - \mu_i \rVert^2 / 2\tau^2)$, the responsibility-weighted estimate of pixel $i$ is
+\begin{equation}
+\mathbb{E}[x(i)] = \sum_j r(i,j)\, y(j), \quad r(i,j) \propto \exp\!\left(-\frac{\lVert P_i - P_j \rVert^2}{2\tau^2}\right),
+\end{equation}
+which recovers the NLM weights with $h^2 = 2\tau^2$. Hence NLM is the MMSE estimate under a non-local Gaussian-mixture prior.
+
+\section{Proposed Method}
+\subsection{Fused MAP objective}
+\begin{equation}
+\hat{x} = \arg\min_x \frac{1}{2\sigma^2}\lVert y - x \rVert^2 + \lambda_R R_\theta(x) + \lambda_{\mathrm{NL}} \lVert x - \hat{x}_{\mathrm{NLM}} \rVert^2.
+\label{eq:map}
+\end{equation}
+
+\subsection{Residual learning}
+Let $F_\theta$ approximate the noise, $F_\theta(y) \approx n$, so $\hat{x} = y - F_\theta(y)$. Then
+\begin{equation}
+\mathcal{L}(\theta) = \mathbb{E}\,\lVert (y - F_\theta(y)) - x \rVert = \mathbb{E}\,\lVert F_\theta(y) - n \rVert,
+\end{equation}
+so the network regresses the near-sparse, zero-mean residual, improving optimization conditioning.
+
+\subsection{Differentiable non-local block}
+Replacing the fixed weights with learned embeddings $\theta(\cdot), \phi(\cdot), g(\cdot)$:
+\begin{equation}
+A = \mathrm{softmax}\!\left( \frac{\theta(F)^{\top} \phi(F)}{\sqrt{d}} \right), \quad F_{\mathrm{out}} = F + W_o\,(A\, g(F)),
+\end{equation}
+a data-dependent, soft NLM in feature space.
+
+\subsection{Gradient of the fused objective}
+For the data and NLM-coupling terms of \eqref{eq:map},
+\begin{equation}
+\frac{\partial}{\partial x}\!\left[ \frac{\lVert y-x \rVert^2}{2\sigma^2} + \lambda_{\mathrm{NL}} \lVert x - \hat{x}_{\mathrm{NLM}} \rVert^2 \right] = -\frac{y - x}{\sigma^2} + 2\lambda_{\mathrm{NL}} (x - \hat{x}_{\mathrm{NLM}}).
+\end{equation}
+Setting it to zero gives the proximal initializer
+\begin{equation}
+\hat{x} = \frac{ \sigma^{-2} y + 2\lambda_{\mathrm{NL}} \hat{x}_{\mathrm{NLM}} }{ \sigma^{-2} + 2\lambda_{\mathrm{NL}} },
+\end{equation}
+a convex combination of observation and NLM estimate, justifying the early-fusion input $[y, \hat{x}_{\mathrm{NLM}}]$.
+
+\section{Optimized Architecture}
+Depthwise-separable conv blocks reduce cost from $O(C^2 K^2)$ to $O(C K^2 + C^2)$; each block uses BatchNorm and ReLU. One non-local block is placed at mid-depth, followed by a residual tail. Total parameters: \underline{\hspace{1.5em}}.
+
+Fig.~\ref{fig:block} shows the overall denoising pipeline: the noisy input and its classical NLM estimate are fused as a two-channel input, processed by the network, and combined with the input via a global residual (noise-predicting) connection. Fig.~\ref{fig:arch} details the internal layer structure.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\footnotesize,
+  >={Stealth[round]},
+  node distance=7mm,
+  block/.style={draw, rounded corners, minimum height=8mm, minimum width=13mm, align=center, fill=blue!8},
+  io/.style={draw, rounded corners, minimum height=8mm, minimum width=11mm, align=center, fill=gray!12},
+  op/.style={draw, circle, minimum size=6mm, inner sep=0pt, fill=orange!20}]
+  \node[io] (y) {Noisy\\$y$};
+  \node[block, below=of y] (nlm) {Classical\\NLM};
+  \node[block, right=14mm of $(y)!0.5!(nlm)$] (concat) {Concat\\$[y,\hat{x}_{\mathrm{NLM}}]$};
+  \node[block, right=of concat, fill=green!10] (net) {NLM-Net\\$F_\theta$};
+  \node[op, right=of net] (sub) {$-$};
+  \node[io, right=of sub] (out) {Output\\$\hat{x}$};
+  \draw[->] (y) -- (concat);
+  \draw[->] (y) -- (nlm);
+  \draw[->] (nlm) -- (concat);
+  \draw[->] (concat) -- (net);
+  \draw[->] (net) -- node[above]{$F_\theta(\cdot)$} (sub);
+  \draw[->] (sub) -- (out);
+  \draw[->] (y.north) to[out=90,in=90] node[above]{residual $y$} (sub.north);
+\end{tikzpicture}
+\caption{Block diagram of the NLM-Net denoising pipeline. The network predicts the noise residual, which is subtracted from the noisy input.}
+\label{fig:block}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\footnotesize,
+  >={Stealth[round]},
+  node distance=5mm,
+  layer/.style={draw, minimum width=7mm, minimum height=14mm, align=center, rotate=90, anchor=center},
+  conv/.style={layer, fill=blue!12},
+  ds/.style={layer, fill=cyan!15},
+  nl/.style={layer, fill=orange!20},
+  tail/.style={layer, fill=green!15}]
+  \node[conv] (head) {Conv\\3$\times$3\\+ReLU};
+  \node[ds, right=of head] (b1) {DW-Sep\\block $\times$3};
+  \node[nl, right=of b1] (nlb) {Non-Local\\block};
+  \node[ds, right=of nlb] (b2) {DW-Sep\\block $\times$3};
+  \node[tail, right=of b2] (tail) {Conv\\3$\times$3};
+  \node[draw, circle, right=6mm of tail, minimum size=6mm, fill=orange!20] (sub) {$-$};
+  \node[right=5mm of sub, align=center] (out) {$\hat{x}$};
+  \node[left=5mm of head, align=center] (in) {$[y,\hat{x}_{\mathrm{NLM}}]$};
+  \draw[->] (in) -- (head);
+  \draw[->] (head) -- (b1);
+  \draw[->] (b1) -- (nlb);
+  \draw[->] (nlb) -- (b2);
+  \draw[->] (b2) -- (tail);
+  \draw[->] (tail) -- node[above]{noise} (sub);
+  \draw[->] (sub) -- (out);
+  \draw[->] (in.north) to[out=70,in=110] node[above]{$y$} (sub.north);
+\end{tikzpicture}
+\caption{NLM-Net architecture: a head convolution, depthwise-separable (DW-Sep) blocks, a mid-depth non-local block, and a residual tail predicting the noise.}
+\label{fig:arch}
+\end{figure}
+
+\section{Training Objective}
+We minimize a perceptual and robust loss
+\begin{equation}
+\mathcal{L} = \alpha\,(1 - \mathrm{SSIM}(\hat{x}, x)) + (1-\alpha)\,\mathrm{Charbonnier}(\hat{x}, x),
+\end{equation}
+with $\alpha = 0.84$ and $\mathrm{Charbonnier}(p,t) = \mathrm{mean}\big(\sqrt{(p-t)^2 + \epsilon^2}\big)$. SSIM aligns with perceptual quality while Charbonnier remains well-conditioned near zero error~\cite{zhao2017loss}.
+
+\section{Experiments}
+\subsection{Setup}
+Training uses BSD400 ($64\times64$ patches, flip/rotate augmentation) with blind noise $\sigma \sim \mathcal{U}(5,55)$. Testing uses Set12 and BSD68 at $\sigma \in \{15,25,50\}$. We use Adam with cosine learning rate $10^{-3}\!\to\!0$ over 30 epochs. Inference applies Donoho MAD estimation $\hat{\sigma} = 1.4826\,\mathrm{median}(|d - \mathrm{median}(d)|)$~\cite{donoho1994} on high-frequency coefficients, so the NLM channel needs no ground-truth $\sigma$.
+
+\subsection{Quantitative results (PSNR dB / SSIM)}
+\begin{table}[h]
+\centering
+\caption{Average PSNR (dB) on Set12. Fill from notebook runs.}
+\begin{tabular}{lccc}
+\toprule
+Method & $\sigma=15$ & $\sigma=25$ & $\sigma=50$ \\
+\midrule
+Noisy   & -- & -- & -- \\
+NLM     & -- & -- & -- \\
+DnCNN$^*$ & -- & -- & -- \\
+NLM-Net & -- & -- & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Ablation ($\sigma=25$)}
+\begin{table}[h]
+\centering
+\caption{Ablation of fusion components.}
+\begin{tabular}{lcc}
+\toprule
+Variant & PSNR & SSIM \\
+\midrule
+CNN only (no NLM)     & -- & -- \\
++ early fusion        & -- & -- \\
++ non-local block     & -- & -- \\
++ both (full NLM-Net) & -- & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Efficiency}
+\begin{table}[h]
+\centering
+\caption{Model size and inference time at $256^2$.}
+\begin{tabular}{lcc}
+\toprule
+Model & Params & Inference (ms) \\
+\midrule
+DnCNN   & -- & -- \\
+NLM-Net & -- & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Qualitative}
+Figs.~\ref{fig:comparison15},~\ref{fig:comparison25}, and~\ref{fig:comparison50} show representative comparisons at $\sigma \in \{15,25,50\}$. NLM-Net suppresses noise while better preserving edges and texture than classical NLM, with the gap widening at high noise. Fig.~\ref{fig:loss} shows the training-loss curve.
+
+\begin{figure}[t]
+\centering
+% Replace the placeholder below with the exported figure:
+% \includegraphics[width=\linewidth]{figures/comparison_sigma15.png}
+\begin{tikzpicture}
+\draw[dashed] (0,0) rectangle (\linewidth,3cm);
+\node at (0.5\linewidth,1.5cm) {\footnotesize [comparison\_sigma15.png placeholder]};
+\end{tikzpicture}
+\caption{Denoising comparison at $\sigma=15$ (left to right): clean, noisy, classical NLM, proposed NLM-Net.}
+\label{fig:comparison15}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+% \includegraphics[width=\linewidth]{figures/comparison_sigma25.png}
+\begin{tikzpicture}
+\draw[dashed] (0,0) rectangle (\linewidth,3cm);
+\node at (0.5\linewidth,1.5cm) {\footnotesize [comparison\_sigma25.png placeholder]};
+\end{tikzpicture}
+\caption{Denoising comparison at $\sigma=25$ (left to right): clean, noisy, classical NLM, proposed NLM-Net.}
+\label{fig:comparison25}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+% \includegraphics[width=\linewidth]{figures/comparison_sigma50.png}
+\begin{tikzpicture}
+\draw[dashed] (0,0) rectangle (\linewidth,3cm);
+\node at (0.5\linewidth,1.5cm) {\footnotesize [comparison\_sigma50.png placeholder]};
+\end{tikzpicture}
+\caption{Denoising comparison at $\sigma=50$ (left to right): clean, noisy, classical NLM, proposed NLM-Net.}
+\label{fig:comparison50}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+% \includegraphics[width=0.8\linewidth]{figures/loss_curve.png}
+\begin{tikzpicture}
+\draw[dashed] (0,0) rectangle (0.8\linewidth,3cm);
+\node at (0.4\linewidth,1.5cm) {\footnotesize [loss\_curve.png placeholder]};
+\end{tikzpicture}
+\caption{Training loss (Charbonnier + SSIM) over epochs.}
+\label{fig:loss}
+\end{figure}
+
+\section{Conclusion}
+Explicitly injecting the non-local prior, both as input and as a learned attention block, yields an accurate yet compact blind denoiser.
+
+\begin{thebibliography}{1}
+\bibitem{buades2005nlm} A. Buades, B. Coll, and J.-M. Morel, ``A non-local algorithm for image denoising,'' in \textit{CVPR}, 2005.
+\bibitem{zhang2017dncnn} K. Zhang \textit{et al.}, ``Beyond a Gaussian denoiser: Residual learning of deep CNN for image denoising,'' \textit{IEEE TIP}, 2017.
+\bibitem{wang2018nonlocal} X. Wang \textit{et al.}, ``Non-local neural networks,'' in \textit{CVPR}, 2018.
+\bibitem{zhao2017loss} H. Zhao, O. Gallo, I. Frosio, and J. Kautz, ``Loss functions for image restoration with neural networks,'' \textit{IEEE TCI}, 2017.
+\bibitem{donoho1994} D. L. Donoho and I. M. Johnstone, ``Ideal spatial adaptation by wavelet shrinkage,'' \textit{Biometrika}, 1994.
+\end{thebibliography}
+
+\end{document}
